@@ -452,6 +452,15 @@ class MyTranslations{
     _allTexts.putIfAbsent('pl', () => pl);
     _allTexts.putIfAbsent('uk', () => uk);
     _allTexts.putIfAbsent('th', () => th);
+    for (final texts in _allTexts.values) {
+      texts['equal_data_error_3'] = 'Enter a finite number: zero, or magnitude from 1e-300 to 1e300.';
+      texts['data_recovery_warning'] = 'Some saved data could not be restored. The original file was retained.';
+      texts['equal_data_error_4'] = 'A maximum of 10000 data points is supported.';
+    }
+    uk['equal_data_error_3'] = 'Введіть скінченне число: нуль або модуль від 1e-300 до 1e300.';
+    uk['data_recovery_warning'] = 'Частину збережених даних не відновлено. Оригінальний файл збережено.';
+    uk['equal_data_error_4'] = 'Підтримується не більше 10000 точок.';
+
   }
 
   String getLocale(String loc, String phrase){

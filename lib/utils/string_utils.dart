@@ -30,6 +30,7 @@ class StringUtils {
   }
 
   static String normalizeNumberView(num source) {
+    if (!source.isFinite) return '—';
     if (source.abs() <= 0.001 || source.abs() >= 1000) {
       List<String> _splitted = source.toStringAsExponential().split('e');
       String _res =
@@ -48,30 +49,12 @@ class StringUtils {
   }
 
   static String doubleShift({required double doubleBase, required int powValue}) {
-    if (powValue == 0 || doubleBase == 0) {
-      return '$doubleBase';
+    if (!doubleBase.isFinite || doubleBase == 0 || powValue == 0) {
+      return doubleBase.toString();
     }
-    String right, left, result = '';
-    var tt = '$doubleBase'.split('.');
-    left = tt[0];
-    right = tt[1];
-    if (powValue > 0) {
-      if(right.length < powValue) {
-        for (int i = right.length; i < powValue; i++) {
-          right = '${right}0';
-        }
-      }
-      result = '$left${right.substring(0, powValue)}.${right.substring(powValue)}';
-    }
-    if(powValue < 0){
-      if(left.length < powValue.abs()) {
-        for (int i = left.length; i < powValue.abs(); i++) {
-          left = '0$left';
-        }
-      }
-      result = '${left.substring(-powValue)}.${left.substring(0, -powValue)}$right';
-    }
-    return result;
+    final parts = doubleBase.toStringAsExponential().split('e');
+    final exponent = int.parse(parts[1]) + powValue;
+    return double.parse('${parts[0]}e$exponent').toString();
   }
 
   static String getPowSuperscript(int value) {

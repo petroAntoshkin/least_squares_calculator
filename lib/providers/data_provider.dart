@@ -35,23 +35,28 @@ class DataProvider extends ChangeNotifier with CalculateMixin {
   SettingsModel _settingsModel =
       SettingsModel(language: 'en', showGrid: true, sortByX: false, themeId: 0);
 
-  DataProvider() {
+  final Future<Directory> Function() _documentsDirectory;
+  late final Future<void> initialization;
+  bool dataRecoveryNeeded = false;
+
+  DataProvider({Future<Directory> Function()? documentsDirectory})
+      : _documentsDirectory = documentsDirectory ?? getApplicationDocumentsDirectory {
     _defaultLocale = _getDeviceLocale(Platform.localeName);
     _resetSettings();
     _themeData = ThemesMock().themes[_themeID]!.data;
     _labels['x'] = AxisLabelModel(text: 'X');
     _labels['y'] = AxisLabelModel(text: 'Y');
     _imagesList = [];
-    _init();
+    initialization = _init();
     _contextFunctions[3] = _resetSettings;
     //print('${Platform.localeName} def loacale is $_defaultLocale');
   }
 
   Future<void> _init() async {
     dataClean();
-    _appDirectory = await getApplicationDocumentsDirectory();
-    _readSettingsData();
-    _readSavedData();
+    _appDirectory = await _documentsDirectory();
+    await _readSettingsData();
+    await _readSavedData();
 }
   ///bottom navBar
   // ignore: unnecessary_getters_setters
@@ -189,20 +194,12 @@ class DataProvider extends ChangeNotifier with CalculateMixin {
 
   int dataLength() => super.dataLength();
 
-  void _restoreData(var data) {
-    if (data != null) {
-      int _err = 0;
-      int _len = (data['x'] as List).length;
-      if ((data['y'] as List).length < _len) _len = (data['y'] as List).length;
-      for (int i = 0; i < _len; i++) {
-        _err += super.addMoreValues('${data['x'][i]}', '${data['y'][i]}');
-      }
-      if (_err == 0) {
-        debugPrint('---------------------- not read data:');
-      } else {
-        notifyListeners();
-      }
-    }
+  int restoredRejectedRows = 0;
+
+  void _restoreData(dynamic data) {
+    restoredRejectedRows = restoreValues(data);
+    dataRecoveryNeeded = restoredRejectedRows > 0;
+    notifyListeners();
   }
 
   void clearAllData() {
@@ -348,14 +345,27 @@ class DataProvider extends ChangeNotifier with CalculateMixin {
     if (await file.exists())
       try {
         // Read the file
+        if (await file.length() > 8 * 1024 * 1024) {
+          throw const FormatException('Saved dataset exceeds size limit');
+        }
         String contents = await file.readAsString();
         var dec = json.decode(contents)['data'];
         _restoreData(dec);
+        if (restoredRejectedRows > 0) {
+          final backupPath = File('${file.path}.recovery.bak');
+          if (!await backupPath.exists()) await file.copy(backupPath.path);
+          debugPrint('Skipped $restoredRejectedRows invalid saved rows; original retained.');
+        }
         if (fileName != '') {
           _saveLastData();
         }
       } catch (e) {
         // If encountering an error, return 0
+        dataRecoveryNeeded = true;
+        // A malformed snapshot must not block launch or destroy its source.
+        final backup = File('${file.path}.recovery.bak');
+        if (!await backup.exists()) await file.copy(backup.path);
+        notifyListeners();
         debugPrint('DATA RESTORE ERROR catch $e');
       }
   }

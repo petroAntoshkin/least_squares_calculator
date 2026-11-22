@@ -5,7 +5,6 @@ import 'package:least_squares_calculator/models/graphic_data.dart';
 import 'package:least_squares_calculator/models/point_model.dart';
 import 'package:least_squares_calculator/models/pow_model.dart';
 import 'package:least_squares_calculator/utils/string_utils.dart';
-import 'package:validators/validators.dart';
 
 mixin CalculateMixin {
   final GraphicData _graphicData = GraphicData(
@@ -45,6 +44,47 @@ mixin CalculateMixin {
     'y': 0,
   };
   final powMaximum = 10;
+  static const maxDataPoints = 10000;
+  static const minMagnitude = 1e-300;
+  static const maxMagnitude = 1e300;
+
+  bool _supported(double value) => value.isFinite &&
+      (value == 0 || (value.abs() >= minMagnitude && value.abs() <= maxMagnitude));
+
+  double? _parseValue(String text, int exponent) {
+    final normalized = text.trim().replaceAll(',', '.');
+    final base = double.tryParse(normalized);
+    if (base == null || !base.isFinite) return null;
+    if (base == 0 && normalized.split(RegExp('[eE]')).first.contains(RegExp('[1-9]'))) return null;
+    final value = double.tryParse(StringUtils.doubleShift(
+        doubleBase: base, powValue: exponent));
+    return value != null && !(base != 0 && value == 0) && _supported(value) ? value : null;
+  }
+
+  // Restore in one calculation, ignoring unusable/duplicate rows. The original
+  // snapshot is retained by the caller for recovery.
+  int restoreValues(dynamic data) {
+    if (data is! Map || data['x'] is! List || data['y'] is! List) {
+      throw const FormatException('Invalid saved data');
+    }
+    final xs = data['x'] as List, ys = data['y'] as List;
+    final points = <PointModel>[];
+    final seen = <double>{};
+    var skipped = (xs.length - ys.length).abs();
+    for (var i = 0; i < min(xs.length, ys.length); i++) {
+      final x = _parseValue('${xs[i]}', 0), y = _parseValue('${ys[i]}', 0);
+      if (x == null || y == null || points.length >= maxDataPoints || !seen.add(x)) {
+        skipped++;
+      } else {
+        points.add(PointModel(x: x, y: y));
+      }
+    }
+    _dataList = points;
+    _editIndex = -1;
+    powMap['x'] = powMap['y'] = 0;
+    _countAB();
+    return skipped;
+  }
 
   int _dotTypeIndex = 0;
   int _approximationType = 0;
@@ -53,8 +93,6 @@ mixin CalculateMixin {
   // Map<String, List<double>> _allValues = Map();
   List<PointModel> _dataList = [];
   List<Offset> _sourceAproxDots = [];
-  final List<String> _replaceWhat = [',', '+'];
-  final List<String> _replaceTo = ['.', ''];
   String _language = 'en', currentXValue = '', currentYValue = '';
 
   String get nanString {
@@ -67,7 +105,7 @@ mixin CalculateMixin {
 
   ///data section
   void _initSum() {
-    _factorA = _factorB = 0;
+    _factorA = _factorB = _deviationA = _deviationB = double.nan;
   }
 
   int get editIndex => _editIndex;
@@ -82,6 +120,7 @@ mixin CalculateMixin {
     _dataList = [];
     _graphicData.dataDots = [];
     _graphicData.trendDots = [];
+    _sourceAproxDots = [];
     _initSum();
   }
 
@@ -101,44 +140,20 @@ mixin CalculateMixin {
     _res += ']}}';
     return _res;
   }
-  String _replaceLoop(String source) {
-    String _res = source;
-    for (int i = 0; i < _replaceWhat.length; i++) {
-      _res = StringUtils.replaceOneSymbol(_res, _replaceWhat[i], _replaceTo[i]);
-    }
-    return _res;
-  }
-
   int addMoreValues(String xText, String yText) {
-    int _err = 0;
-    if (xText.isEmpty || yText.isEmpty) {
-      return _err;
+    final x = _parseValue(xText, powMap['x']!), y = _parseValue(yText, powMap['y']!);
+    if (x == null || y == null) return 3;
+    if (_editIndex < 0 && _dataList.length >= maxDataPoints) return 4;
+    final error = _checkForDuplicate(x, y);
+    if (error != 0) return error;
+    if (_editIndex >= 0 && _editIndex < _dataList.length) {
+      _dataList[_editIndex] = PointModel(x: x, y: y);
+    } else {
+      _dataList.add(PointModel(x: x, y: y));
     }
-    String _x = _replaceLoop(xText.isNotEmpty ? xText : '0'),
-        _y = _replaceLoop(yText.isNotEmpty ? yText : '0');
-    _x = StringUtils.addLeadNul(_x);
-    _y = StringUtils.addLeadNul(_y);
-    // debugPrint('isfloat x=${isFloat(_x)} is float y=${isFloat(_y)}');
-    if (isFloat(_x) && isFloat(_y)) {
-      double _xCandidate = double.parse(StringUtils.doubleShift(
-          doubleBase: double.parse(_x), powValue: powMap['x']!));
-      double _yCandidate = double.parse(StringUtils.doubleShift(
-          doubleBase: double.parse(_y), powValue: powMap['y']!));
-      _err = _checkForDuplicate(_xCandidate, _yCandidate);
-      if (_err == 0) {
-        _err = 0;
-        if (_editIndex >= 0) {
-          _dataList[_editIndex].x = _xCandidate;
-          _dataList[_editIndex].y = _yCandidate;
-        } else {
-          _dataList.add(PointModel(x: _xCandidate, y: _yCandidate));
-        }
-        _editIndex = -1;
-        _countAB();
-      }
-      // notifyListeners();
-    }
-    return _err;
+    _editIndex = -1;
+    _countAB();
+    return 0;
   }
 
   int _checkForDuplicate(double _x, double _y) {
@@ -170,51 +185,66 @@ mixin CalculateMixin {
     return _error;
   }
 
+  // Compensated sums of centered, scaled values avoid cancellation in
+  // n*sum(x*x)-sum(x)^2 when large X values differ by a tiny amount.
+  double _sum(Iterable<double> values) {
+    var result = 0.0, correction = 0.0;
+    for (final value in values) {
+      final adjusted = value - correction;
+      final next = result + adjusted;
+      correction = (next - result) - adjusted;
+      result = next;
+    }
+    return result;
+  }
+
   void _countAB() {
     _initSum();
-    int? _len = _dataList.length;
-    double _sumX = 0,
-        _sumY = 0,
-        _sumXSquare = 0,
-        _sumXY = 0,
-        _sumFunDif = 0,
-        _sumXDif = 0;
-    for (int i = 0; i < _len; i++) {
-      _sumX += _dataList[i].x;
-      _sumY += _dataList[i].y;
-      _sumXY += _dataList[i].x * _dataList[i].y;
-      _sumXSquare += _dataList[i].x * _dataList[i].x;
+    _sourceAproxDots = [];
+    _graphicData.trendDots = [];
+    final n = _dataList.length;
+    if (n >= 2) {
+      final originX = _dataList.first.x, originY = _dataList.first.y;
+      final scaleX = _dataList.map((p) => (p.x - originX).abs()).reduce(max);
+      final spanY = _dataList.map((p) => (p.y - originY).abs()).reduce(max);
+      final scaleY = spanY == 0 ? 1.0 : spanY;
+      if (scaleX > 0 && scaleX.isFinite && scaleY.isFinite) {
+        final u = _dataList.map((p) => (p.x - originX) / scaleX).toList();
+        final v = _dataList.map((p) => (p.y - originY) / scaleY).toList();
+        final meanU = _sum(u) / n, meanV = _sum(v) / n;
+        final xx = _sum(u.map((x) => (x - meanU) * (x - meanU)));
+        final xy = _sum(List.generate(n, (i) => (u[i] - meanU) * (v[i] - meanV)));
+        if (xx > 0 && xx.isFinite) {
+          final slope = xy / xx;
+          _factorA = (slope * scaleY) / scaleX;
+          _factorB = originY + scaleY * meanV - _factorA * (originX + scaleX * meanU);
+          if (!_factorA.isFinite || !_factorB.isFinite) {
+            _factorA = _factorB = double.nan;
+          } else if (n > 2) {
+            final residual = _sum(List.generate(n, (i) {
+              final delta = v[i] - (meanV + slope * (u[i] - meanU));
+              return delta * delta;
+            }));
+            final variance = max(0.0, residual / (n - 2));
+            _deviationA = (scaleY * sqrt(variance / xx)) / scaleX;
+            final meanX = originX / scaleX + meanU;
+            _deviationB = scaleY * sqrt(variance) * sqrt(1 / n + meanX * meanX / xx);
+          }
+        }
+      }
     }
-    _factorA =
-        (_len * _sumXY - _sumX * _sumY) / (_len * _sumXSquare - _sumX * _sumX);
-    _factorB = (_sumY * _sumXSquare - _sumX * _sumXY) /
-        (_len * _sumXSquare - _sumX * _sumX);
-    // _factorB = _sumY - _factorA * _sumX;
-    _deviationA = _deviationB = 0;
-    final double _xs = _sumX / _len;
-    // final double _ys = _sumY / _len;
-    for (int i = 0; i < _len; i++) {
-      _sumFunDif +=
-          (_dataList[i].y - _factorA * _dataList[i].x - _factorB) *
-              (_dataList[i].y - _factorA * _dataList[i].x - _factorB);
-      _sumXDif += (_dataList[i].x - _xs) * (_dataList[i].x - _xs);
-    }
-    // debugPrint('sumX=$_sumX xDif=$_sumXDif function dif=$_sumFunDif');
-    _deviationA = sqrt(_sumFunDif / ((-2 + _len) * _sumXDif));
-    _deviationB =
-        sqrt((1 / _len + (_xs * _xs) / _sumXDif) * _sumFunDif / (-2 + _len));
     _globalRecalculation();
   }
 
-  String getAString() => _factorA.isNaN ? nanString : 'a = $_factorA';
+  String getAString() => !_factorA.isFinite ? nanString : 'a = $_factorA';
 
   String getADeviationString() =>
-      _deviationA.isNaN ? nanString : 'σ₁ = $_deviationA';
+      !_deviationA.isFinite ? nanString : 'σ₁ = $_deviationA';
 
-  String getBString() => _factorB.isNaN ? nanString : 'b = $_factorB';
+  String getBString() => !_factorB.isFinite ? nanString : 'b = $_factorB';
 
   String getBDeviationString() =>
-      _deviationB.isNaN ? nanString : 'σ₂ = $_deviationB';
+      !_deviationB.isFinite ? nanString : 'σ₂ = $_deviationB';
 
   double getAValue() => _factorA;
 
@@ -251,6 +281,7 @@ mixin CalculateMixin {
 
 
   set maxSize(double value) {
+    if (!value.isFinite || value <= 0 || value > 100000) return;
     _graphicData.maxSize = value;
     _globalRecalculation();
   }
@@ -291,33 +322,13 @@ mixin CalculateMixin {
   ///graphics calculations
 
   int _getInitialZoom(double distance, int gridCount) {
-    if (distance == 0) return 0;
-    int _res = 0;
-    final _multiplier = distance >= 1 ? -1 : 1;
-    if (distance > gridCount / 2) {
-      while (distance > gridCount / 2) {
-        distance /= gridCount;
-        _res += _multiplier;
-      }
-    } else {
-      while (distance < 1) {
-        distance *= gridCount;
-        _res += _multiplier;
-      }
-    }
-    return _res;
+    if (!distance.isFinite || distance <= 0) return 0;
+    return ((log(gridCount / 2) - log(distance)) / log(gridCount))
+        .floor().clamp(-300, 300);
   }
 
-  double _getMaxDisplaceByAxis(String axis) {
-    PointModel max = _dataList.reduce((a, b) {
-      if (a.x > b.x)
-        return a;
-      else
-        return b;
-    }
-    );
-    return axis == 'x' ? max.x : max.y;
-  }
+  double _getMaxDisplaceByAxis(String axis) => _dataList
+      .map((p) => (axis == 'x' ? p.x : p.y).abs()).fold(0.0, max);
 
   void _fillDataPoints() {
     double _x, _y;
@@ -407,37 +418,21 @@ mixin CalculateMixin {
 
   void _fillApproximationPoints() {
     _sourceAproxDots = [];
-    double _y, _start, _end;
-    final _countStep = 1 / _metamorphosisX;
-    //pow(_graphicData.gridCount, _graphicData.zoomFactorX) / _graphicData.gridCount;
-    //_graphicData.gridCount * pow(_graphicData.gridCount, _graphicData.zoomFactor);
-    _start = -_graphicData.gridCount /
-        pow(_graphicData.gridCount, _graphicData.zoomFactorX).toDouble();
-    _end = _graphicData.gridCount /
-        pow(_graphicData.gridCount, _graphicData.zoomFactorX).toDouble();
-    Offset _offset;
-    for (double _x = _start; _x <= _end; _x += _countStep) {
-      _y = _getFunctionValue(name: _approximationName, x: _x);
-      bool _diff = false;
-      _offset = Offset(
-          _graphicData.maxSize / 2 +
-              _x * _metamorphosisX /* + _graphicData.displaceX*/,
-          _graphicData.maxSize / 2 -
-              _y * _metamorphosisY /* + _graphicData.displaceY*/);
-      if (_sourceAproxDots.isNotEmpty)
-        _diff = (_offset.dx - _sourceAproxDots.last.dx).abs() >= 1 ||
-            (_offset.dy - _sourceAproxDots.last.dy).abs() >= 1;
-      // _offset = _scaleOffset(Offset(_x, _y));
-      if (/*_offset.dx > 0 &&
-          _offset.dy > 0 &&
-          _offset.dx < _graphicData.maxSize &&
-          _offset.dy < _graphicData.maxSize &&*/
-          !_offset.dx.isNaN &&
-              !_offset.dy.isNaN &&
-              (_sourceAproxDots.length == 0 || _diff)) {
-        // _graphicData.trendDots.add(_offset);
-        _sourceAproxDots.add(_offset);
-      }
+    if (!_factorA.isFinite || !_factorB.isFinite ||
+        !_metamorphosisX.isFinite || _metamorphosisX <= 0 ||
+        !_metamorphosisY.isFinite || _metamorphosisY <= 0) {
+      _addDisplaceToApprox();
+      return;
+    }
+    // Sample by pixel index: a fixed upper bound, independent of numeric range.
+    final samples = (2 * _graphicData.maxSize).ceil().clamp(2, 4096);
+    for (var i = 0; i <= samples; i++) {
+      final pixelX = -_graphicData.maxSize / 2 + 2 * _graphicData.maxSize * i / samples;
+      final x = pixelX / _metamorphosisX;
+      final y = _getFunctionValue(name: _approximationName, x: x);
+      final point = Offset(pixelX + _graphicData.maxSize / 2,
+          _graphicData.maxSize / 2 - y * _metamorphosisY);
+      if (point.dx.isFinite && point.dy.isFinite) _sourceAproxDots.add(point);
     }
     _addDisplaceToApprox();
   }
@@ -474,10 +469,10 @@ mixin CalculateMixin {
     _graphicData.zoomFactorY =
         _getInitialZoom(_getMaxDisplaceByAxis('y'), _graphicData.gridCount);
     _metamorphosisX = _pixelsPerPoint *
-        pow(_graphicData.gridCount, _graphicData.zoomFactorX).toDouble();
+        pow(_graphicData.gridCount.toDouble(), _graphicData.zoomFactorX).toDouble();
     _metamorphosisY = _pixelsPerPoint *
-        pow(_graphicData.gridCount, _graphicData.zoomFactorY).toDouble();
+        pow(_graphicData.gridCount.toDouble(), _graphicData.zoomFactorY).toDouble();
     _fillDataPoints();
-    if (!_factorA.isNaN && !_factorB.isNaN) _fillApproximationPoints();
+    _fillApproximationPoints();
   }
 }

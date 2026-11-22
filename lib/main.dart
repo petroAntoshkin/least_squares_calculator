@@ -66,6 +66,7 @@ class _LSMHomePageState extends State<LSMHomePage>
 
   // Add _isBannerAdReady
   bool _isBannerAdReady = false;
+  bool _recoveryWarningScheduled = false;
 
   @override
   void initState() {
@@ -103,6 +104,18 @@ class _LSMHomePageState extends State<LSMHomePage>
   @override
   Widget build(BuildContext context) {
     // print('rebuild home page');
+    final dataProvider = Provider.of<DataProvider>(context);
+    if (dataProvider.dataRecoveryNeeded && !_recoveryWarningScheduled) {
+      _recoveryWarningScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(MyTranslations().getLocale(
+              dataProvider.getLanguage(), 'data_recovery_warning')),
+          duration: const Duration(seconds: 8),
+        ));
+      });
+    }
     ThemeData _themeData = Provider.of<DataProvider>(context).theme;
     _tabController.animation?.addListener(() {
       if (_tabController.previousIndex == 0) {

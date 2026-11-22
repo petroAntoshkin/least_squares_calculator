@@ -204,9 +204,9 @@ class _DrawPageState extends State<DrawPage> {
       child: Text(
         _newGD.zoomFactorX <= 0
             ? StringUtils.normalizeNumberView(
-                index ~/ pow(_gridCount, _newGD.zoomFactorX))
+                index / pow(_gridCount.toDouble(), _newGD.zoomFactorX))
             : StringUtils.normalizeNumberView(
-                (index / pow(_gridCount, _newGD.zoomFactorX))),
+                (index / pow(_gridCount.toDouble(), _newGD.zoomFactorX))),
         style: TextStyle(
           color: _themeData.indicatorColor,
         ),
@@ -225,9 +225,9 @@ class _DrawPageState extends State<DrawPage> {
       child: Text(
         _newGD.zoomFactorY <= 0
             ? StringUtils.normalizeNumberView(
-                -index ~/ pow(_gridCount, _newGD.zoomFactorY))
+                -index / pow(_gridCount.toDouble(), _newGD.zoomFactorY))
             : StringUtils.normalizeNumberView(
-                (-index / pow(_gridCount, _newGD.zoomFactorY))),
+                (-index / pow(_gridCount.toDouble(), _newGD.zoomFactorY))),
         style: TextStyle(
           color: _themeData.indicatorColor,
         ),

@@ -226,7 +226,7 @@ class _ImagesPageState extends State<ImagesPage> {
       //     mimeType: 'image/png',
       //     bytesOfFile: bytes,
       // );
-      await Share.shareFiles([filePath]);
+      await SharePlus.instance.share(ShareParams(files: [XFile(filePath)]));
     } catch (e) {
       debugPrint('error: $e');
     }

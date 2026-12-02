@@ -5,7 +5,7 @@
         android:icon="@mipmap/launcher_icon">
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"
-            android:value="ca-app-pub-4007582425024550~4028426450"/>
+            android:value="ca-app-pub-7273172656202584~5866444778"/>
         <activity
             android:name=".MainActivity"
             android:exported="true"
